@@ -15,6 +15,7 @@ import * as V from './lib/vrchat.js'
 import * as VIEW from './lib/view.js'
 import { DISCLAIMER, words, general, login as T_LOGIN, friend as T_FRIEND, user as T_USER, world as T_WORLD, notif as T_NOTIF, favorite as T_FAV } from './lib/i18n.js'
 import { DEFAULT_AVATAR } from './lib/utils.js'
+import { touchOnline, lastSeenAt } from './lib/presence.js'
 
 /* 2FA 待验证状态（仅内存，按 QQ 隔离） */
 const pending2fa = new Map()
@@ -253,10 +254,18 @@ async function buildFriendEntries(client, friends, nowMs = Date.now()) {
     let region = null
     if (f.normalizedStatus === 'offline' || f.normalizedStatus === 'unknown') {
       const last = f.lastLogin ? new Date(f.lastLogin).getTime() : 0
-      locationText = last ? V.tdFormat(nowMs - last) : '离线'
+      const seenAt = lastSeenAt(f.userId || f.id)
+      // 观测到的在线时刻比登录时间贴近真实下线时间，没有观测才退到登录时间
+      locationText = seenAt
+        ? `最后在线 ${V.tdFormat(nowMs - seenAt)}`
+        : last
+          ? `最后登录 ${V.tdFormat(nowMs - last)}`
+          : '离线'
     } else if (f.normalizedStatus === 'webonline') {
+      touchOnline(f.userId || f.id, nowMs)
       locationText = '网页在线（没进游戏）'
     } else if (f.location && f.location !== 'offline') {
+      touchOnline(f.userId || f.id, nowMs)
       try {
         const desc = await V.describeLocation(client, f.location)
         if (desc) {
@@ -274,6 +283,7 @@ async function buildFriendEntries(client, friends, nowMs = Date.now()) {
         locationText = '获取失败'
       }
     } else {
+      touchOnline(f.userId || f.id, nowMs)
       locationText = '在线，位置未公开'
     }
     return {
@@ -722,7 +732,7 @@ export class VrcPlugin extends plugin {
     let statusText = user.statusDesc || ''
     if (user.normalizedStatus === 'offline' || user.normalizedStatus === 'unknown') {
       const last = user.lastLogin ? new Date(user.lastLogin).getTime() : 0
-      if (last) statusText = `${statusText}\n${V.tdFormat(Date.now() - last)}`.trim()
+      if (last) statusText = `${statusText}\n最后登录 ${V.tdFormat(Date.now() - last)}`.trim()
     } else if (user.normalizedStatus !== 'webonline' && user.location) {
       const loc = await V.formatLocation(client, user.location)
       statusText = `${statusText}\n${loc}`.trim()
@@ -823,10 +833,17 @@ export class VrcPlugin extends plugin {
       let locationText = ''
       if (u.normalizedStatus === 'offline' || u.normalizedStatus === 'unknown') {
         const last = u.lastLogin ? new Date(u.lastLogin).getTime() : 0
-        locationText = last ? V.tdFormat(nowMs - last) : ''
+        const seenAt = lastSeenAt(u.userId || u.id)
+        locationText = seenAt
+          ? `最后在线 ${V.tdFormat(nowMs - seenAt)}`
+          : last
+            ? `最后登录 ${V.tdFormat(nowMs - last)}`
+            : ''
       } else if (u.normalizedStatus === 'webonline') {
+        touchOnline(u.userId || u.id, nowMs)
         locationText = '网页在线'
       } else if (u.location && u.location !== 'offline') {
+        touchOnline(u.userId || u.id, nowMs)
         try {
           locationText = await V.formatLocation(ctx.client, u.location)
         } catch (err) {
@@ -855,11 +872,12 @@ export class VrcPlugin extends plugin {
     const list = entries.filter(Boolean)
     const html = VIEW.renderUserList(list, `搜索结果 · ${keyword}`, { page, hasMore })
     const file = await renderHtml(html, { width: 820, quality: config.jpegQuality })
+    const actions = '发送 #vrc用户 序号 查看资料卡；加好友发 #vrc加好友 序号'
     const tip = hasMore
-      ? `发送 #vrc用户 序号 查看资料卡；翻页发 #vrc结果 P${page + 1}（p${page + 1} 也行）`
+      ? `${actions}；翻页发 #vrc结果 P${page + 1}（p${page + 1} 也行）`
       : page > 1
-        ? `发送 #vrc用户 序号 查看资料卡；已经是最后一页，回上一页发 #vrc结果 P${page - 1}`
-        : '发送 #vrc用户 序号 查看资料卡（结果只有这一页）'
+        ? `${actions}；已经是最后一页，回上一页发 #vrc结果 P${page - 1}`
+        : `${actions}（结果只有这一页）`
     await e.reply([imgSegment(file), `\n第 ${page} 页：${tip}`])
     return true
   }
@@ -919,9 +937,14 @@ export class VrcPlugin extends plugin {
     let statusText = full.statusDesc || ''
     if (full.normalizedStatus === 'offline' || full.normalizedStatus === 'unknown') {
       const last = full.lastLogin ? new Date(full.lastLogin).getTime() : 0
-      if (last) statusText = `${statusText}\n${V.tdFormat(Date.now() - last)}`.trim()
-    } else if (full.normalizedStatus !== 'webonline' && full.location) {
-      statusText = `${statusText}\n${await V.formatLocation(ctx.client, full.location)}`.trim()
+      const seenAt = lastSeenAt(full.userId || full.id)
+      if (seenAt) statusText = `${statusText}\n最后在线 ${V.tdFormat(Date.now() - seenAt)}`.trim()
+      else if (last) statusText = `${statusText}\n最后登录 ${V.tdFormat(Date.now() - last)}`.trim()
+    } else {
+      touchOnline(full.userId || full.id)
+      if (full.normalizedStatus !== 'webonline' && full.location) {
+        statusText = `${statusText}\n${await V.formatLocation(ctx.client, full.location)}`.trim()
+      }
     }
 
     const html = VIEW.renderPlayer({
@@ -930,7 +953,10 @@ export class VrcPlugin extends plugin {
       avatar: await avatarForUser(full)
     })
     const file = await renderHtml(html, { width: config.viewport.player, quality: config.jpegQuality })
-    await e.reply(imgSegment(file))
+    const parts = [imgSegment(file)]
+    // 已经是好友的人不用再提示加好友
+    if (!full.isFriend) parts.push(`\n加好友： #vrc加好友 ${idx}`)
+    await e.reply(parts)
     return true
   }
 
@@ -945,22 +971,31 @@ export class VrcPlugin extends plugin {
     return await this.renderWorldSearch(e, keyword, 1)
   }
 
-  /** 搜索世界并出第 page 页的图，每页 20 个，多取一条判断下一页 */
+  /** 搜索世界并出第 page 页的图，每页 20 个（结果池一次取满，翻页只切片） */
   async renderWorldSearch(e, keyword, page = 1) {
     const ctx = await requireClient(e)
     if (!ctx) return true
     const per = PAGE_SIZE.world
 
     await e.reply(page === 1 ? '正在搜索世界，请稍候…' : `正在翻到第 ${page} 页…`)
-    let raw
-    try {
-      raw = await V.searchWorlds(ctx.client, keyword, { n: per + 1, offset: (page - 1) * per })
-    } catch (err) {
-      await e.reply(`搜索失败：${err?.message || err}`)
-      return true
+
+    // 同一个关键词翻页时复用已有的结果池，不再重复请求接口
+    let pool = cacheGet(e.user_id, 'worldPool')
+    if (!pool || pool.keyword !== keyword) {
+      let list
+      try {
+        list = await V.searchWorlds(ctx.client, keyword, { n: 100 })
+      } catch (err) {
+        await e.reply(`搜索失败：${err?.message || err}`)
+        return true
+      }
+      pool = { keyword, list }
+      cacheSet(e.user_id, 'worldPool', pool)
     }
-    const hasMore = raw.length > per
-    const worlds = raw.slice(0, per)
+
+    const start = (page - 1) * per
+    const worlds = pool.list.slice(start, start + per)
+    const hasMore = pool.list.length > start + per
     if (!worlds.length) {
       await e.reply(
         page > 1 ? `第 ${page} 页没有结果了，用 #vrc结果 P${page - 1} 回上一页` : T_WORLD.no_world_found
@@ -973,11 +1008,12 @@ export class VrcPlugin extends plugin {
 
     const html = VIEW.renderWorldList(worlds, { page, hasMore })
     const file = await renderHtml(html, { width: config.viewport.worldList, quality: config.jpegQuality })
+    const actions = '发送 #vrc世界 序号 查看详情；收藏世界发 #vrc收藏世界 序号 [组名]'
     const tip = hasMore
-      ? `发送 #vrc世界 序号 查看详情；翻页发 #vrc结果 P${page + 1}（p${page + 1} 也行）`
+      ? `${actions}；翻页发 #vrc结果 P${page + 1}（p${page + 1} 也行）`
       : page > 1
-        ? `发送 #vrc世界 序号 查看详情；已经是最后一页，回上一页发 #vrc结果 P${page - 1}`
-        : '发送 #vrc世界 序号 查看详情（结果只有这一页）'
+        ? `${actions}；已经是最后一页，回上一页发 #vrc结果 P${page - 1}`
+        : `${actions}（结果只有这一页）`
     await e.reply([imgSegment(file), `\n第 ${page} 页：${tip}`])
     return true
   }
@@ -1000,7 +1036,10 @@ export class VrcPlugin extends plugin {
     const world = await V.getWorld(ctx.client, worldId)
     const html = VIEW.renderWorldInfo(world)
     const file = await renderHtml(html, { width: config.viewport.worldInfo, quality: config.jpegQuality })
-    await e.reply(imgSegment(file))
+    await e.reply([
+      imgSegment(file),
+      `\n收藏这个世界： #vrc收藏世界 ${idx} [组名]\n组名可以用 #vrc收藏组列表 查，不写就用第一个组`
+    ])
     return true
   }
 
@@ -1021,7 +1060,7 @@ export class VrcPlugin extends plugin {
     const items = supported.map((n, i) => ({
       type: n.type,
       avatar: DEFAULT_AVATAR,
-      td: V.tdFormat(Date.now() - new Date(n.created_at || n.createdAt || Date.now()).getTime()).slice(0, -2),
+      td: V.tdFormat(Date.now() - new Date(n.created_at || n.createdAt || Date.now()).getTime()),
       message: n.message || '',
       name: n.senderUsername || n.senderUserId || '',
       index: i + 1
@@ -1439,3 +1478,9 @@ export class VrcPlugin extends plugin {
 export function clearPending(qq) {
   pending2fa.delete(String(qq))
 }
+
+// 云崽会把模块的每个导出都当成插件类 new 一遍，普通的函数导出带着 prototype
+// 也能混过去，结果被初始化成一个没有 task 的空插件，收集定时任务时直接报错。
+// 这里把插件类单独交出去，其余导出照常给外部 import，不影响使用。
+export const apps = { VrcPlugin }
+

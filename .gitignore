@@ -8,6 +8,8 @@ yarn.lock
 data/users.json
 data/config.json
 data/tmp/
+# 机器人观测到的好友在线时间，同样属于别人的隐私
+data/presence.json
 
 # 临时产物
 temp/
