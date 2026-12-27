@@ -1198,9 +1198,13 @@ export class VrcPlugin extends plugin {
       page < totalPages
         ? `翻页：#vrc收藏列表 ${type} ${page + 1}（#vrc结果 P${page + 1} 也行）`
         : `已经是最后一页${page > 1 ? `，回上一页：#vrc收藏列表 ${type} ${page - 1}` : ''}`
+    const addTip =
+      type === 'avatar'
+        ? '加新的模型：VRChat 的模型需要到专门的模型房收藏，机器人暂不支持搜索模型'
+        : '加新的世界：先 #vrc搜索世界，再 #vrc收藏世界 序号 [组名]'
     await e.reply([
       imgSegment(file),
-      `\n收藏列表（${type}）：${data.groups.length} 个组 / 共 ${total} 项 · 第 ${page} / ${totalPages} 页\n${pageTip}\n加新的世界：先 #vrc搜索世界，再 #vrc收藏世界 序号 [组名]`
+      `\n收藏列表（${type}）：${data.groups.length} 个组 / 共 ${total} 项 · 第 ${page} / ${totalPages} 页\n${pageTip}\n${addTip}`
     ])
     return true
   }
