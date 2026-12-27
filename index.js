@@ -43,6 +43,7 @@ const CMD_MAP = [
   ['退出登录', 'logout'],
   ['收藏组列表', 'favgroups'],
   ['收藏列表', 'favlist'],
+  ['取消收藏', 'unfav'],
   ['搜索用户', 'searchuser'],
   ['搜索世界', 'searchworld'],
   ['全部好友', 'friends'],
@@ -100,6 +101,14 @@ function cacheGet(qq, kind) {
   const hit = searchStore.get(String(qq))?.[kind]
   if (!hit || Date.now() - hit.at > CACHE_TTL) return null
   return hit.items
+}
+
+function cacheDel(qq, kind) {
+  const key = String(qq)
+  const bucket = searchStore.get(key)
+  if (!bucket) return
+  delete bucket[kind]
+  if (!Object.keys(bucket).length) searchStore.delete(key)
 }
 
 /** 在多个类型里取最近写入的那一份（「我刚看的列表」优先） */
@@ -522,6 +531,8 @@ export class VrcPlugin extends plugin {
           return await this.doFavoriteList(e, args)
         case 'favgroups':
           return await this.doFavoriteGroups(e)
+        case 'unfav':
+          return await this.doUnfavorite(e, args)
         case 'addfriend':
           return await this.doAddFriend(e, args)
         case 'friendstatus':
@@ -566,6 +577,7 @@ export class VrcPlugin extends plugin {
           title: '收藏',
           items: [
             { cmd: '#vrc收藏列表 avatar|world', desc: '按收藏组出图，每页 24 项，加页码翻页' },
+            { cmd: '#vrc取消收藏 序号', desc: '取消收藏列表里的第 N 项，先看对应收藏列表' },
             { cmd: '#vrc收藏组列表', desc: '查看收藏组与容量' }
           ]
         }
@@ -1202,10 +1214,89 @@ export class VrcPlugin extends plugin {
       type === 'avatar'
         ? '加新的模型：VRChat 的模型需要到专门的模型房收藏，机器人暂不支持搜索模型'
         : '加新的世界：先 #vrc搜索世界，再 #vrc收藏世界 序号 [组名]'
+    const removeTip =
+      type === 'avatar'
+        ? '取消收藏：#vrc取消收藏 序号（按图上编号；取消后需回游戏模型房重新收藏）'
+        : '取消收藏：#vrc取消收藏 序号（按图上编号）'
     await e.reply([
       imgSegment(file),
-      `\n收藏列表（${type}）：${data.groups.length} 个组 / 共 ${total} 项 · 第 ${page} / ${totalPages} 页\n${pageTip}\n${addTip}`
+      `\n收藏列表（${type}）：${data.groups.length} 个组 / 共 ${total} 项 · 第 ${page} / ${totalPages} 页\n${pageTip}\n${removeTip}\n${addTip}`
     ])
+    return true
+  }
+
+  async doUnfavorite(e, args) {
+    const idx = Number(args[0])
+    if (!Number.isInteger(idx) || idx < 1) {
+      await e.reply('用法：#vrc取消收藏 序号\n先发送 #vrc收藏列表 avatar 或 world，序号按图上编号')
+      return true
+    }
+
+    const meta = cacheGet(e.user_id, 'pager')
+    if (!meta || meta.kind !== 'fav') {
+      await e.reply('请先发送 #vrc收藏列表 avatar 或 world，再按图上编号取消收藏')
+      return true
+    }
+
+    const data = cacheGet(e.user_id, 'favData')
+    if (!data || data.type !== meta.type) {
+      await e.reply(`收藏列表缓存已过期，请重新发送 #vrc收藏列表 ${meta.type} ${meta.page || 1}`)
+      return true
+    }
+
+    const page = Math.max(1, meta.page || 1)
+    const { start, pageGroups } = sliceFavoritePage(data.groups, page, PAGE_SIZE.fav)
+    const items = pageGroups.flatMap(s =>
+      s.shown.map(it => ({ ...it, groupTitle: s.title, groupName: s.name }))
+    )
+    const offset = idx - start - 1
+    if (offset < 0 || offset >= items.length) {
+      const lo = start + 1
+      const hi = start + items.length
+      await e.reply(`序号不在当前页范围：图上编号 ${lo === hi ? lo : `${lo}-${hi}`}`)
+      return true
+    }
+
+    const item = items[offset]
+    const ctx = await requireClient(e)
+    if (!ctx) return true
+
+    let recordId = String(item?.favoriteRecordId || '')
+    // 收藏组接口理论上直接带 fvrt_... 记录 ID；偶尔字段不完整时再从 /favorites 按目标 ID 反查一次
+    if (!recordId.startsWith('fvrt_')) {
+      try {
+        const favorites = await V.getFavorites(ctx.client, data.type, { n: 100 })
+        const match = favorites.find(f => f.id === recordId || (item?.id && f.favoriteId === item.id))
+        if (match?.id) recordId = String(match.id)
+      } catch { /* 反查失败按缺失处理 */ }
+    }
+    if (!recordId || recordId === item?.id) {
+      await e.reply('这条收藏缺少收藏记录 ID，请重新发送 #vrc收藏列表 后再试')
+      return true
+    }
+
+    const typeLabel = data.type === 'avatar' ? '模型' : '世界'
+    try {
+      await V.removeFavorite(ctx.client, recordId)
+      cacheDel(e.user_id, 'favData')
+      const lines = [`已取消收藏${typeLabel}「${item.name || item.id}」`]
+      if ((item.tags?.length || 0) > 1) {
+        lines.push(`这条收藏原来在多个收藏组里，已一起移除（${item.tags.join('、')}）`)
+      }
+      if (data.type === 'avatar') {
+        lines.push('模型取消后如需恢复，需要回到游戏内的模型房重新收藏')
+      }
+      lines.push(`发送 #vrc收藏列表 ${data.type} ${page} 可刷新当前页`)
+      await e.reply(lines.join('\n'))
+    } catch (err) {
+      const msg = String(err?.message || err)
+      if (/404/.test(msg)) {
+        cacheDel(e.user_id, 'favData')
+        await e.reply(`取消失败：这条收藏可能已经在 VRChat 里取消过了\n刷新列表：发送 #vrc收藏列表 ${data.type} ${page}`)
+      } else {
+        await e.reply(`取消失败：${msg}`)
+      }
+    }
     return true
   }
 
@@ -1375,7 +1466,7 @@ export class VrcPlugin extends plugin {
 
     try {
       await V.addFavorite(ctx.client, { type: 'world', favoriteId: worldId, tags: [tag] })
-      await e.reply(`已把「${worldName}」加入收藏组 ${tag}`)
+      await e.reply(`已把「${worldName}」加入收藏组 ${tag}\n想取消的话，发送 #vrc收藏列表 world 后按图上编号操作`)
     } catch (err) {
       const msg = String(err?.message || err)
       await e.reply(
