@@ -205,10 +205,19 @@ async function mapLimit(list, limit, fn, label = '批量任务') {
   return out
 }
 
+/** 本地图片转 file:// 地址；保留原始字符，适配 icqq 只替换 %20 的本地路径解析 */
+function localFileUrl(file) {
+  const abs = path.resolve(String(file))
+  const p = abs.replace(/\\/g, '/')
+  if (p.startsWith('//')) return abs // UNC 路径直接传本地路径
+  if (p.startsWith('/')) return `file://${p}` // POSIX 路径 file:///opt/...
+  return `file:///${p}` // Windows 盘符路径 file:///C:/...
+}
+
 function imgSegment(file) {
   // 各分支暴露的全局 segment 可能来自 oicq / icqq，运行时优先取全局的实现，取不到再退回 import 的那个
   const seg = globalThis.segment || segment
-  return seg.image(`file:///${String(file).replace(/\\/g, '/')}`)
+  return seg.image(localFileUrl(file))
 }
 
 function renderView(html, viewport) {
