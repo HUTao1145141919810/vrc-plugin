@@ -4,12 +4,8 @@ pnpm-lock.yaml
 package-lock.json
 yarn.lock
 
-# 运行期数据：users.json 存着你的 VRChat 登录 Cookie，绝不要提交
-data/users.json
-data/config.json
-data/tmp/
-# 机器人观测到的好友在线时间，同样属于别人的隐私
-data/presence.json
+# 运行期数据：登录 Cookie、登录状态、好友在线记录、渲染临时图等全部在 data/ 下，整个目录不入库
+data/
 
 # 临时产物
 temp/
@@ -17,6 +13,3 @@ temp/
 *.bak
 .DS_Store
 Thumbs.db
-data/users.json.bak
-data/users.json.*.tmp
-data/*.key
