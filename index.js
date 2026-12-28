@@ -35,6 +35,23 @@ function firstLine(err) {
   return s.split('\n').filter(Boolean).slice(0, 2).join(' / ').slice(0, 200)
 }
 
+function toMs(value) {
+  if (!value) return 0
+  const ms = new Date(value).getTime()
+  return Number.isFinite(ms) ? ms : 0
+}
+
+function offlineTimeText(user, nowMs = Date.now()) {
+  const activity = toMs(user.lastActivity)
+  if (activity) return `最后在线 ${V.tdFormat(nowMs - activity)}`
+
+  const login = toMs(user.lastLogin)
+  const seenAt = lastSeenAt(user.userId || user.id)
+  if (seenAt > login) return `最后在线 ${V.tdFormat(nowMs - seenAt)}`
+  if (login) return `最后登录 ${V.tdFormat(nowMs - login)}`
+  return seenAt ? `最后在线 ${V.tdFormat(nowMs - seenAt)}` : ''
+}
+
 /* ---------------- 指令表（长词优先） ---------------- */
 
 const CMD_MAP = [
@@ -271,14 +288,7 @@ async function buildFriendEntries(client, friends, nowMs = Date.now()) {
     let roomLabel = ''
     let region = null
     if (f.normalizedStatus === 'offline' || f.normalizedStatus === 'unknown') {
-      const last = f.lastLogin ? new Date(f.lastLogin).getTime() : 0
-      const seenAt = lastSeenAt(f.userId || f.id)
-      // 观测到的在线时刻比登录时间贴近真实下线时间，没有观测才退到登录时间
-      locationText = seenAt
-        ? `最后在线 ${V.tdFormat(nowMs - seenAt)}`
-        : last
-          ? `最后登录 ${V.tdFormat(nowMs - last)}`
-          : '离线'
+      locationText = offlineTimeText(f, nowMs) || '离线'
     } else if (f.normalizedStatus === 'webonline') {
       touchOnline(f.userId || f.id, nowMs)
       locationText = '网页在线（没进游戏）'
@@ -752,8 +762,8 @@ export class VrcPlugin extends plugin {
 
     let statusText = user.statusDesc || ''
     if (user.normalizedStatus === 'offline' || user.normalizedStatus === 'unknown') {
-      const last = user.lastLogin ? new Date(user.lastLogin).getTime() : 0
-      if (last) statusText = `${statusText}\n最后登录 ${V.tdFormat(Date.now() - last)}`.trim()
+      const offlineText = offlineTimeText(user)
+      if (offlineText) statusText = `${statusText}\n${offlineText}`.trim()
     } else if (user.normalizedStatus !== 'webonline' && user.location) {
       const loc = await V.formatLocation(client, user.location)
       statusText = `${statusText}\n${loc}`.trim()
@@ -853,13 +863,7 @@ export class VrcPlugin extends plugin {
     const entries = await mapLimit(users, 4, async (u, i) => {
       let locationText = ''
       if (u.normalizedStatus === 'offline' || u.normalizedStatus === 'unknown') {
-        const last = u.lastLogin ? new Date(u.lastLogin).getTime() : 0
-        const seenAt = lastSeenAt(u.userId || u.id)
-        locationText = seenAt
-          ? `最后在线 ${V.tdFormat(nowMs - seenAt)}`
-          : last
-            ? `最后登录 ${V.tdFormat(nowMs - last)}`
-            : ''
+        locationText = offlineTimeText(u, nowMs)
       } else if (u.normalizedStatus === 'webonline') {
         touchOnline(u.userId || u.id, nowMs)
         locationText = '网页在线'
@@ -957,10 +961,8 @@ export class VrcPlugin extends plugin {
 
     let statusText = full.statusDesc || ''
     if (full.normalizedStatus === 'offline' || full.normalizedStatus === 'unknown') {
-      const last = full.lastLogin ? new Date(full.lastLogin).getTime() : 0
-      const seenAt = lastSeenAt(full.userId || full.id)
-      if (seenAt) statusText = `${statusText}\n最后在线 ${V.tdFormat(Date.now() - seenAt)}`.trim()
-      else if (last) statusText = `${statusText}\n最后登录 ${V.tdFormat(Date.now() - last)}`.trim()
+      const offlineText = offlineTimeText(full)
+      if (offlineText) statusText = `${statusText}\n${offlineText}`.trim()
     } else {
       touchOnline(full.userId || full.id)
       if (full.normalizedStatus !== 'webonline' && full.location) {
